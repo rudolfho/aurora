@@ -1,0 +1,50 @@
+name: Deploy to server
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency: deploy
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      SSH_HOST: ${{ secrets.SSH_HOST }}
+      SSH_USER: ${{ secrets.SSH_USER || 'root' }}
+      DOMAIN: ${{ secrets.DOMAIN }}
+      SETUP_TOKEN: ${{ secrets.SETUP_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check settings
+        run: |
+          missing=""
+          [ -n "$SSH_HOST" ] || missing="$missing SSH_HOST"
+          [ -n "${{ secrets.SSH_KEY }}" ] || missing="$missing SSH_KEY"
+          [ -n "$DOMAIN" ] || missing="$missing DOMAIN"
+          if [ -n "$missing" ]; then echo "::error::Add these repository secrets:$missing"; exit 1; fi
+
+      - name: Prepare SSH
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "${{ secrets.SSH_KEY }}" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          if [ -n "${{ secrets.SSH_KNOWN_HOSTS }}" ]; then
+            printf '%s\n' "${{ secrets.SSH_KNOWN_HOSTS }}" > ~/.ssh/known_hosts
+          else
+            ssh-keyscan -T 15 -H "$SSH_HOST" > ~/.ssh/known_hosts
+          fi
+
+      - name: Upload the app
+        run: |
+          tar czf - --exclude=.git --exclude=.github --exclude=data --exclude=.env . | \
+            ssh -i ~/.ssh/deploy_key "$SSH_USER@$SSH_HOST" \
+            'S=""; [ "$(id -u)" -eq 0 ] || S=sudo; $S mkdir -p /opt/aurora && $S chown "$(id -u):$(id -g)" /opt/aurora && rm -rf /opt/aurora/server /opt/aurora/web && tar xzf - -C /opt/aurora'
+
+      - name: Start Aurora
+        run: |
+          ssh -i ~/.ssh/deploy_key "$SSH_USER@$SSH_HOST" \
+            "DOMAIN='$DOMAIN' SETUP_TOKEN='$SETUP_TOKEN' bash /opt/aurora/scripts/remote-deploy.sh"
